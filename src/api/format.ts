@@ -124,10 +124,17 @@ export function formatRelativeTime(timestampMs: number, nowMs: number, locale?: 
 
 export type DelayTone = "neutral" | "good" | "medium" | "bad";
 
-export function urlTestDelayTone(delay: number): DelayTone {
-  if (delay <= 0) {
-    return "neutral";
-  }
+export interface UrlTestResult {
+  /** A result exists; false only for the never-tested 0/0 state. */
+  tested: boolean;
+  /** A genuine probe failure: zero delay with a completion time, not a 0 ms success. */
+  timeout: boolean;
+  /** `123ms` for a success, or the caller's localized timeout label for a failure. */
+  text: string;
+  tone: DelayTone;
+}
+
+function positiveDelayTone(delay: number): DelayTone {
   if (delay < 800) {
     return "good";
   }
@@ -135,6 +142,26 @@ export function urlTestDelayTone(delay: number): DelayTone {
     return "medium";
   }
   return "bad";
+}
+
+// The one derivation of a node's URL-test display state. A positive delay is a success even when
+// an older producer omitted the completion time; only a zero delay is ambiguous, where a positive
+// time means the last probe genuinely failed and 0/0 means it was never tested. `time` is the
+// generated int64 type, so it must be compared as a bigint rather than treated as truthy.
+export function urlTestResult(delay: number, time: bigint, timeoutText = "Timeout"): UrlTestResult {
+  if (delay > 0) {
+    return { tested: true, timeout: false, text: `${delay}ms`, tone: positiveDelayTone(delay) };
+  }
+  if (delay === 0 && time > 0n) {
+    return { tested: true, timeout: true, text: timeoutText, tone: "bad" };
+  }
+  return { tested: false, timeout: false, text: "", tone: "neutral" };
+}
+
+// Delay-only callers have no completion time to distinguish "timeout" from "never tested", so this
+// delegates to the complete derivation with the never-tested time and keeps 0 neutral.
+export function urlTestDelayTone(delay: number): DelayTone {
+  return urlTestResult(delay, 0n).tone;
 }
 
 const PROXY_DISPLAY_TYPES: Record<string, string> = {

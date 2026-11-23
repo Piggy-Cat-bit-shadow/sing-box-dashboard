@@ -129,6 +129,7 @@ export const TRANSLATIONS = {
   "Empty groups": { "zh-Hans": "无分组", "zh-Hant": "無分組", "fa": "بدون گروه", "ru": "Нет групп" },
   "Loading...": { "zh-Hans": "加载中...", "zh-Hant": "加載中...", "fa": "در حال بارگذاری...", "ru": "Загрузка..." },
   "URL test": { "zh-Hans": "URL 测试", "zh-Hant": "URL 測試", "fa": "تست URL", "ru": "URL-тест" },
+  "Timeout": { "zh-Hans": "超时", "zh-Hant": "超時", "fa": "اتصال منقضی شد", "ru": "Тайм-аут" },
   "Expand": { "zh-Hans": "展开", "zh-Hant": "展開", "fa": "گسترش", "ru": "Развернуть" },
   "Collapse": { "zh-Hans": "收起", "zh-Hant": "收起", "fa": "جمع کردن", "ru": "Свернуть" },
 

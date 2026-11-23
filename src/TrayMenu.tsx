@@ -3,7 +3,7 @@ import type { MouseEvent } from "react";
 
 import { DaemonApi } from "./api/daemon";
 import type { Server } from "./api/config";
-import { urlTestDelayTone } from "./api/format";
+import { urlTestResult } from "./api/format";
 import { useStream } from "./api/stream";
 import {
   applyAccent,
@@ -575,37 +575,39 @@ function GroupNodes(props: { group: Group; api: DaemonApi; onClose: () => void }
         <span className={styles.rowLabel}>{t("URLTest")}</span>
       </button>
       <div className={styles.submenuList}>
-        {group.items.map((item) => (
-          <button
-            type="button"
-            key={item.tag}
-            className={styles.row}
-            onClick={() => selectItem(item.tag)}
-            onKeyDown={(event) => {
-              if (event.key === "ArrowLeft") {
-                event.preventDefault();
-                event.stopPropagation();
-                props.onClose();
-              }
-            }}
-          >
-            <span className={styles.rowIcon}>
-              {item.tag === selected && <Icon name="check" size={16} />}
-            </span>
-            <span className={styles.rowLabel}>{item.tag}</span>
-            {item.urlTestDelay > 0 && (
-              <span className={cx(styles.delay, styles[urlTestDelayTone(item.urlTestDelay)])}>
-                {item.urlTestDelay}ms
+        {group.items.map((item) => {
+          const result = urlTestResult(item.urlTestDelay, item.urlTestTime, t("Timeout"));
+          return (
+            <button
+              type="button"
+              key={item.tag}
+              className={styles.row}
+              onClick={() => selectItem(item.tag)}
+              onKeyDown={(event) => {
+                if (event.key === "ArrowLeft") {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  props.onClose();
+                }
+              }}
+            >
+              <span className={styles.rowIcon}>
+                {item.tag === selected && <Icon name="check" size={16} />}
               </span>
-            )}
-          </button>
-        ))}
+              <span className={styles.rowLabel}>{item.tag}</span>
+              {result.tested && (
+                <span className={cx(styles.delay, styles[result.tone])}>{result.text}</span>
+              )}
+            </button>
+          );
+        })}
       </div>
     </>
   );
 }
 
 function GroupNodesPlaceholder(props: { group: Group }) {
+  const { t } = useI18n();
   return (
     <div className={cx(styles.submenu, styles.submenuPlaceholder)} aria-hidden="true">
       <div className={styles.row}>
@@ -613,13 +615,16 @@ function GroupNodesPlaceholder(props: { group: Group }) {
         <span className={styles.rowLabel}>URLTest</span>
       </div>
       <div className={styles.submenuList}>
-        {props.group.items.map((item) => (
-          <div key={item.tag} className={styles.row}>
-            <span className={styles.rowIcon} />
-            <span className={styles.rowLabel}>{item.tag}</span>
-            {item.urlTestDelay > 0 && <span className={styles.delay}>{item.urlTestDelay}ms</span>}
-          </div>
-        ))}
+        {props.group.items.map((item) => {
+          const result = urlTestResult(item.urlTestDelay, item.urlTestTime, t("Timeout"));
+          return (
+            <div key={item.tag} className={styles.row}>
+              <span className={styles.rowIcon} />
+              <span className={styles.rowLabel}>{item.tag}</span>
+              {result.tested && <span className={styles.delay}>{result.text}</span>}
+            </div>
+          );
+        })}
       </div>
     </div>
   );

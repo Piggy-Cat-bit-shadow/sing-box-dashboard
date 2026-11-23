@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 
-import { proxyDisplayType, urlTestDelayTone } from "../api/format";
+import { proxyDisplayType, urlTestResult } from "../api/format";
 import { useStream } from "../api/stream";
 import { useApi } from "../app/context";
 import { showError } from "../app/errorStore";
@@ -140,12 +140,16 @@ function GroupCard(props: { group: Group }) {
         ) : (
           <div className={styles.groupDots}>
             {group.items.map((item) => {
-              const tone = item.urlTestDelay > 0 ? urlTestDelayTone(item.urlTestDelay) : "";
+              const result = urlTestResult(item.urlTestDelay, item.urlTestTime, t("Timeout"));
               return (
                 <span
                   key={item.tag}
-                  className={cx(styles.groupDot, styles[tone], item.tag === selected && styles.selected)}
-                  title={`${item.tag}${item.urlTestDelay > 0 ? ` (${item.urlTestDelay}ms)` : ""}`}
+                  className={cx(
+                    styles.groupDot,
+                    result.tested && styles[result.tone],
+                    item.tag === selected && styles.selected,
+                  )}
+                  title={result.tested ? `${item.tag} (${result.text})` : item.tag}
                 />
               );
             })}
@@ -160,6 +164,7 @@ function GroupItemCard(props: { item: GroupItem; selected: boolean; onSelect: ()
   const api = useApi();
   const { t } = useI18n();
   const item = props.item;
+  const result = urlTestResult(item.urlTestDelay, item.urlTestTime, t("Timeout"));
   const menu = useContextMenu(
     <MenuItem icon="speed" onSelect={() => api.urlTest(item.tag).catch(showError)}>
       {t("URL test")}
@@ -177,10 +182,8 @@ function GroupItemCard(props: { item: GroupItem; selected: boolean; onSelect: ()
         <span className={styles.itemTag}>{item.tag}</span>
         <span className={styles.itemMeta}>
           <span>{proxyDisplayType(item.type)}</span>
-          {item.urlTestDelay > 0 && (
-            <span className={cx(styles.delayText, styles[urlTestDelayTone(item.urlTestDelay)])}>
-              {item.urlTestDelay}ms
-            </span>
+          {result.tested && (
+            <span className={cx(styles.delayText, styles[result.tone])}>{result.text}</span>
           )}
         </span>
       </button>

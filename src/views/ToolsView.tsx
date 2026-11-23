@@ -7,6 +7,7 @@ import {
   natMappingDescription,
   natMappingTone,
   proxyDisplayType,
+  urlTestResult,
 } from "../api/format";
 import { useStream } from "../api/stream";
 import { useSupportsCapability } from "../app/capabilities";
@@ -374,20 +375,26 @@ function OutboundPicker(props: { value: string; onChange: (value: string) => voi
               </span>
             )}
           </button>
-          {filtered.map((outbound) => (
-            <button type="button" className="peer-row" key={outbound.tag} onClick={() => select(outbound.tag)}>
-              <span className="peer-name">{outbound.tag}</span>
-              <span className="peer-address">
-                {proxyDisplayType(outbound.type)}
-                {outbound.urlTestDelay > 0 ? ` · ${outbound.urlTestDelay}ms` : ""}
-              </span>
-              {props.value === outbound.tag && (
-                <span className="badges">
-                  <Icon name="check" size={14} />
+          {filtered.map((outbound) => {
+            const result = urlTestResult(outbound.urlTestDelay, outbound.urlTestTime, t("Timeout"));
+            return (
+              <button type="button" className="peer-row" key={outbound.tag} onClick={() => select(outbound.tag)}>
+                <span className="peer-name">{outbound.tag}</span>
+                <span className="peer-address">
+                  {proxyDisplayType(outbound.type)}
+                  {result.tested && " · "}
+                  {result.tested && (
+                    <span className={result.timeout ? "text-bad" : undefined}>{result.text}</span>
+                  )}
                 </span>
-              )}
-            </button>
-          ))}
+                {props.value === outbound.tag && (
+                  <span className="badges">
+                    <Icon name="check" size={14} />
+                  </span>
+                )}
+              </button>
+            );
+          })}
         </Dialog>
       )}
     </>
