@@ -58,3 +58,19 @@ describe("urlTestDelayTone", () => {
     expect(urlTestDelayTone(1500)).toBe("bad");
   });
 });
+
+// A `number` where the wire type is a bigint must not throw: the crash would take the whole tree
+// down, and the value is unambiguous once normalised.
+describe("urlTestResult accepts a numeric completion time", () => {
+  it("treats a positive numeric time like the bigint of the same value", () => {
+    expect(urlTestResult(0, 1_700_000_000 as unknown as bigint, "Timeout")).toEqual(
+      urlTestResult(0, 1_700_000_000n, "Timeout"),
+    );
+    expect(urlTestResult(0, 1_700_000_000 as unknown as bigint).timeout).toBe(true);
+  });
+
+  it("treats a numeric zero as never tested", () => {
+    expect(urlTestResult(0, 0 as unknown as bigint).tested).toBe(false);
+    expect(urlTestResult(9, 0 as unknown as bigint).tested).toBe(true);
+  });
+});

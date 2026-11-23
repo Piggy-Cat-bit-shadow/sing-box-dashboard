@@ -144,15 +144,32 @@ function positiveDelayTone(delay: number): DelayTone {
   return "bad";
 }
 
+/**
+ * The wire type of `urlTestTime` is the generated int64, i.e. a `bigint`. A plain `number` can still
+ * arrive from a fixture, a persisted cache or a hand-written IPC payload, and comparing the two
+ * throws `TypeError: Cannot mix BigInt and other types` - a crash that takes the whole React tree
+ * down rather than rendering a wrong value. Callers are not punished for it: the value is
+ * normalised once, here.
+ */
+function completionTimeOf(time: bigint | number): bigint {
+  if (typeof time === "bigint") {
+    return time;
+  }
+  return Number.isFinite(time) ? BigInt(Math.trunc(time)) : 0n;
+}
+
 // The one derivation of a node's URL-test display state. A positive delay is a success even when
 // an older producer omitted the completion time; only a zero delay is ambiguous, where a positive
-// time means the last probe genuinely failed and 0/0 means it was never tested. `time` is the
-// generated int64 type, so it must be compared as a bigint rather than treated as truthy.
-export function urlTestResult(delay: number, time: bigint, timeoutText = "Timeout"): UrlTestResult {
+// time means the last probe genuinely failed and 0/0 means it was never tested.
+export function urlTestResult(
+  delay: number,
+  time: bigint | number,
+  timeoutText = "Timeout",
+): UrlTestResult {
   if (delay > 0) {
     return { tested: true, timeout: false, text: `${delay}ms`, tone: positiveDelayTone(delay) };
   }
-  if (delay === 0 && time > 0n) {
+  if (delay === 0 && completionTimeOf(time) > 0n) {
     return { tested: true, timeout: true, text: timeoutText, tone: "bad" };
   }
   return { tested: false, timeout: false, text: "", tone: "neutral" };
