@@ -524,6 +524,7 @@ export function GroupNodes(props: {
   const selectionLedger = useRef(new SelectionLedger());
   const [pendingSelection, setPendingSelection] = useState<string | null>(null);
   const selected = pendingSelection ?? group.selected;
+  const lastStreamSelection = useRef(group.selected);
 
   useEffect(() => {
     if (selectionLedger.current.adoptScope(scope)) {
@@ -536,6 +537,18 @@ export function GroupNodes(props: {
       setPendingSelection(null);
     }
   }, [group.selected, pendingSelection]);
+
+  useEffect(() => {
+    if (lastStreamSelection.current === group.selected) {
+      return;
+    }
+    lastStreamSelection.current = group.selected;
+    // See GroupsView: an applied read-back may only hold the radio until the stream catches up.
+    // A stream that moved to a different member is newer than the accepted answer.
+    if (pendingSelection !== null && selectionLedger.current.pendingSelection(group.tag) === null) {
+      setPendingSelection(null);
+    }
+  }, [group.selected, group.tag, pendingSelection]);
 
   const runURLTest = () => {
     setTesting(true);

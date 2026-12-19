@@ -39,9 +39,10 @@ export interface ServiceStatusData {
    * Identifies the service instance selection revisions belong to.
    *
    * A selector's revision counter is per Box. It restarts at zero after a reload, and a new
-   * subscription can also mean a different daemon instance entirely (a restart or a switch of
-   * the remote target). Both boundaries move this counter; an operation that captured the
-   * old epoch must not settle into the new one.
+   * daemon process is a new instance as well. Both real boundaries move this counter; reopening
+   * the status stream against the same running Box (the visibilitychange/pageshow kick calls
+   * reconnectNow) must not: it would throw away a legitimate in-flight attempt and its revision
+   * baseline. GetStartedAt() names the Box when the peer supports it.
    */
   instanceEpoch: number;
 }
@@ -211,6 +212,8 @@ export class DaemonApi {
 
   private logSequence = 0;
   private versionCache: ServerInfo | null = null;
+  /** GetStartedAt() of the Box that last set `instanceEpoch`. Null until a subscription names it. */
+  private statusInstanceStartedAt: bigint | null = null;
 
   constructor(config: Server, language: string, transport?: Transport) {
     this.config = config;
@@ -237,12 +240,56 @@ export class DaemonApi {
       async ({ signal, update }) => {
         let freshSubscription = true;
         for await (const message of this.client.subscribeServiceStatus({}, { signal })) {
+          let startedAt: bigint | undefined;
+          const needsInstance =
+            freshSubscription ||
+            (message.status === ServiceStatus_Type.STARTED &&
+              this.statusInstanceStartedAt === null);
+          if (needsInstance) {
+            try {
+              startedAt = (await this.client.getStartedAt({}, { signal })).startedAt;
+            } catch {
+              if (signal.aborted) {
+                return;
+              }
+              // A peer that predates GetStartedAt cannot name its Box. Keep the conservative
+              // behaviour for it: a reopened subscription may be a different instance.
+              startedAt = undefined;
+            }
+            if (signal.aborted) {
+              return;
+            }
+          }
           update((data) => {
             const previous = data.status?.status;
             const leftStarted =
               previous === ServiceStatus_Type.STARTED &&
               message.status !== ServiceStatus_Type.STARTED;
-            const bump = freshSubscription || leftStarted;
+            let bump = data.instanceEpoch === 0 || leftStarted;
+            if (freshSubscription) {
+              if (startedAt === undefined) {
+                bump = true;
+              } else if (
+                message.status === ServiceStatus_Type.STARTED &&
+                startedAt > 0n
+              ) {
+                bump =
+                  bump ||
+                  (this.statusInstanceStartedAt !== null &&
+                    startedAt !== this.statusInstanceStartedAt);
+              }
+            }
+            if (leftStarted) {
+              // The next Box has a new start stamp; the transition already opened its scope.
+              this.statusInstanceStartedAt = null;
+            } else if (message.status === ServiceStatus_Type.STARTED) {
+              if (startedAt !== undefined && startedAt > 0n) {
+                this.statusInstanceStartedAt = startedAt;
+              }
+            } else {
+              // A failed reload keeps the previous stamp; no Box is running while not STARTED.
+              this.statusInstanceStartedAt = null;
+            }
             freshSubscription = false;
             return {
               ...data,
@@ -370,7 +417,6 @@ export class DaemonApi {
                 break;
               }
               if (verdict === "accepted") {
-                consecutiveResyncs = 0;
                 update(() => table.snapshot());
               }
               // "stale" (a duplicate) and "assembling" (a partial snapshot group) change nothing.

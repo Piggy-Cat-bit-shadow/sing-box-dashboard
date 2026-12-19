@@ -276,4 +276,18 @@ describe("GroupCard selection settlement", () => {
     await settle(calls[2], response(calls[2].requestId, "b", 1n));
     expect(selectedItems()).toEqual(["b"]);
   });
+
+  it("releases an applied overlay when the stream moves to a different member", async () => {
+    const calls: SelectionCall[] = [];
+    await render(fakeApi(calls), group("x"), 1);
+
+    await click("b");
+    await settle(calls[0], response(calls[0].requestId, "b", 3n));
+    expect(selectedItems()).toEqual(["b"]);
+
+    // Another client selected c after our answer was applied. The stream is the truth: the
+    // accepted read-back must not pin the old member over it indefinitely.
+    await render(fakeApi(calls), group("c"), 1);
+    expect(selectedItems()).toEqual(["c"]);
+  });
 });

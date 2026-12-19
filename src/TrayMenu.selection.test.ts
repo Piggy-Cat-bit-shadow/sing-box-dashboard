@@ -218,4 +218,17 @@ describe("TrayMenu GroupNodes selection settlement", () => {
     await settle(calls[1], response(calls[1].requestId, "b", 1n));
     expect(selectedItems()).toEqual(["b"]);
   });
+
+  it("releases an applied overlay when the stream moves to a different member", async () => {
+    const calls: SelectionCall[] = [];
+    const api = fakeApi(calls);
+    await render(api, group(), 1);
+
+    await click("b");
+    await settle(calls[0], response(calls[0].requestId, "b", 3n));
+    expect(selectedItems()).toEqual(["b"]);
+
+    await render(api, group("c"), 1);
+    expect(selectedItems()).toEqual(["c"]);
+  });
 });

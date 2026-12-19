@@ -388,4 +388,26 @@ describe("connections StreamStore recovery contract", () => {
     expect(rows(harness.api).get("a")?.uplinkTotal).toBe(5n);
     expect(rows(harness.api).get("a")?.downlinkTotal).toBe(7n);
   });
+
+  it("surfaces an error after the resync budget instead of resubscribing forever", async () => {
+    // Every subscription starts with a good baseline and then loses its next increment. The
+    // fresh baseline must not reset the repair budget: otherwise this loops (20ms per
+    // subscription) forever, never reports the stream unhealthy and keeps the stale rows.
+    const scripts = Array.from({ length: 12 }, () => ({
+      messages: [
+        batch({ sequence: 1n, reset: true, events: [newEvent("a")] }),
+        batch({ sequence: 3n, events: [newEvent("ghost")] }),
+      ],
+    }));
+    const harness = await startHarness(scripts);
+
+    await waitFor(() => harness.api.connections.getSnapshot().phase === "error");
+    expect(harness.api.connections.getSnapshot().error ?? "").toContain("resynchron");
+    // Initial subscription + four repairs = five subscriptions; the fifth lost increment is the
+    // one that reports the error.
+    expect(harness.subscriptionCount()).toBe(5);
+    // The error stops the hot loop until StreamStore's own backoff retry.
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(harness.subscriptionCount()).toBe(5);
+  });
 });

@@ -53,6 +53,7 @@ export function GroupCard(props: { group: Group; selectionScope?: number }) {
   const selectionLedger = useRef(new SelectionLedger());
   const [pendingSelection, setPendingSelection] = useState<string | null>(null);
   const selected = pendingSelection ?? group.selected;
+  const lastStreamSelection = useRef(group.selected);
 
   useEffect(() => {
     if (selectionLedger.current.adoptScope(scope)) {
@@ -66,6 +67,20 @@ export function GroupCard(props: { group: Group; selectionScope?: number }) {
       setPendingSelection(null);
     }
   }, [group.selected, pendingSelection]);
+
+  useEffect(() => {
+    if (lastStreamSelection.current === group.selected) {
+      return;
+    }
+    lastStreamSelection.current = group.selected;
+    // An applied answer keeps its read-back as the overlay until the stream catches up. If the
+    // stream has now moved to a DIFFERENT member (another client selected, or the Box changed),
+    // that read-back is stale: the stream is the truth and must not stay pinned under the old
+    // member forever.
+    if (pendingSelection !== null && selectionLedger.current.pendingSelection(group.tag) === null) {
+      setPendingSelection(null);
+    }
+  }, [group.selected, group.tag, pendingSelection]);
 
   const itemsPanel = useRef<HTMLDivElement>(null);
   const [itemsMounted, setItemsMounted] = useState(expanded);
