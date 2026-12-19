@@ -232,6 +232,7 @@ function TrayMenuContent(props: { host: DesktopHost }) {
         <GroupsCascade
           groups={selectableGroups}
           api={api}
+          selectionScope={serviceStatus.data.instanceEpoch}
           onMouseEnter={controller.cancelClose}
           onMouseLeave={controller.scheduleClose}
         />
@@ -361,6 +362,7 @@ function ParentRow(props: {
 function GroupsCascade(props: {
   groups: Group[];
   api: DaemonApi;
+  selectionScope: number;
   onMouseEnter: () => void;
   onMouseLeave: () => void;
 }) {
@@ -424,7 +426,12 @@ function GroupsCascade(props: {
         {largestGroup !== null && <GroupNodesPlaceholder group={largestGroup} />}
         {activeGroup !== null && (
           <div className={styles.submenu} data-tray-cascade-level="2">
-            <GroupNodes group={activeGroup} api={props.api} onClose={close} />
+            <GroupNodes
+              group={activeGroup}
+              api={props.api}
+              selectionScope={props.selectionScope}
+              onClose={close}
+            />
           </div>
         )}
       </div>
@@ -501,9 +508,15 @@ function GroupsSubmenu(props: {
   );
 }
 
-function GroupNodes(props: { group: Group; api: DaemonApi; onClose: () => void }) {
+export function GroupNodes(props: {
+  group: Group;
+  api: DaemonApi;
+  selectionScope?: number;
+  onClose: () => void;
+}) {
   const { t } = useI18n();
   const group = props.group;
+  const scope = String(props.selectionScope ?? 0);
   const [testing, setTesting] = useState(false);
   // The latest selection attempt for this group, settled by the request identity the daemon
   // echoes. The menu is rebuilt from the groups stream, so this only has to keep the radio on the
@@ -511,6 +524,12 @@ function GroupNodes(props: { group: Group; api: DaemonApi; onClose: () => void }
   const selectionLedger = useRef(new SelectionLedger());
   const [pendingSelection, setPendingSelection] = useState<string | null>(null);
   const selected = pendingSelection ?? group.selected;
+
+  useEffect(() => {
+    if (selectionLedger.current.adoptScope(scope)) {
+      setPendingSelection(null);
+    }
+  }, [scope]);
 
   useEffect(() => {
     if (pendingSelection !== null && group.selected === pendingSelection) {
@@ -530,7 +549,10 @@ function GroupNodes(props: { group: Group; api: DaemonApi; onClose: () => void }
     if (tag === selected) {
       return;
     }
-    const snapshot = selectionLedger.current.begin(group.tag, tag);
+    if (selectionLedger.current.adoptScope(scope)) {
+      setPendingSelection(null);
+    }
+    const snapshot = selectionLedger.current.begin(group.tag, tag, scope);
     setPendingSelection(tag);
     props.api
       .selectOutboundWithRequest(group.tag, tag, snapshot.requestId, snapshot.expectedRevision)
@@ -543,14 +565,21 @@ function GroupNodes(props: { group: Group; api: DaemonApi; onClose: () => void }
         });
         if (settlement.kind === "applied") {
           setPendingSelection(settlement.outboundTag);
-        } else if (settlement.kind === "unconfirmed" || settlement.kind === "failed") {
+        } else if (
+          settlement.kind === "unconfirmed" ||
+          settlement.kind === "failed" ||
+          settlement.kind === "ignored-older-revision"
+        ) {
           setPendingSelection(null);
         }
+        // ignored-older-request: the newer attempt owns the overlay.
       })
       .catch((error: unknown) => {
-        selectionLedger.current.fail(snapshot, String(error));
-        setPendingSelection(null);
-        showError(error);
+        const settlement = selectionLedger.current.fail(snapshot, String(error));
+        if (settlement.kind === "failed") {
+          setPendingSelection(null);
+          showError(error);
+        }
       });
   };
 
@@ -582,6 +611,8 @@ function GroupNodes(props: { group: Group; api: DaemonApi; onClose: () => void }
               type="button"
               key={item.tag}
               className={styles.row}
+              title={item.tag}
+              aria-pressed={item.tag === selected}
               onClick={() => selectItem(item.tag)}
               onKeyDown={(event) => {
                 if (event.key === "ArrowLeft") {

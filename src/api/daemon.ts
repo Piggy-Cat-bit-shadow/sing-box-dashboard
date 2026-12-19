@@ -5,8 +5,6 @@ import { createGrpcWebTransport } from "@connectrpc/connect-web";
 
 import { MIN_API_VERSION } from "../app/capabilities";
 import {
-  Connection,
-  ConnectionEventType,
   DeprecatedWarning,
   Group,
   GroupItem,
@@ -27,14 +25,25 @@ import {
   type BidirectionalStreamHandlers,
 } from "./bidirectional";
 import { serverConnectUrl, type Server } from "./config";
+import { ConnectionEventStore, type ConnectionsData } from "./connectionEvents";
 import { StreamStore } from "./stream";
+
+export type { ConnectionRow, ConnectionsData } from "./connectionEvents";
 
 export const STATUS_HISTORY_LENGTH = 30;
 const LOG_MAX_ENTRIES = 3000;
-const CLOSED_CONNECTIONS_MAX = 1000;
 
 export interface ServiceStatusData {
   status: ServiceStatus | null;
+  /**
+   * Identifies the service instance selection revisions belong to.
+   *
+   * A selector's revision counter is per Box. It restarts at zero after a reload, and a new
+   * subscription can also mean a different daemon instance entirely (a restart or a switch of
+   * the remote target). Both boundaries move this counter; an operation that captured the
+   * old epoch must not settle into the new one.
+   */
+  instanceEpoch: number;
 }
 
 export interface StatusData {
@@ -63,20 +72,6 @@ export interface LogEntry {
 export interface LogsData {
   entries: LogEntry[];
   defaultLevel: LogLevel | null;
-}
-
-export interface ConnectionRow {
-  connection: Connection;
-  uplinkRate: number;
-  downlinkRate: number;
-  uplinkTotal: bigint;
-  downlinkTotal: bigint;
-  closedAt: number | null;
-}
-
-export interface ConnectionsData {
-  rows: Map<string, ConnectionRow>;
-  loaded: boolean;
 }
 
 export interface OutboundsData {
@@ -238,10 +233,23 @@ export class DaemonApi {
         }),
     );
     this.serviceStatus = new StreamStore<ServiceStatusData>(
-      () => ({ status: null }),
+      () => ({ status: null, instanceEpoch: 0 }),
       async ({ signal, update }) => {
+        let freshSubscription = true;
         for await (const message of this.client.subscribeServiceStatus({}, { signal })) {
-          update((data) => ({ ...data, status: message }));
+          update((data) => {
+            const previous = data.status?.status;
+            const leftStarted =
+              previous === ServiceStatus_Type.STARTED &&
+              message.status !== ServiceStatus_Type.STARTED;
+            const bump = freshSubscription || leftStarted;
+            freshSubscription = false;
+            return {
+              ...data,
+              status: message,
+              instanceEpoch: data.instanceEpoch + (bump ? 1 : 0),
+            };
+          });
         }
       },
     );
@@ -338,70 +346,65 @@ export class DaemonApi {
     this.connections = new StreamStore<ConnectionsData>(
       () => ({ rows: new Map(), loaded: false }),
       async ({ signal, update }) => {
-        for await (const message of this.client.subscribeConnections(
-          { interval: SUBSCRIPTION_INTERVAL },
-          { signal },
-        )) {
-          update((data) => {
-            const rows = message.reset ? new Map<string, ConnectionRow>() : new Map(data.rows);
-            for (const event of message.events) {
-              switch (event.type) {
-                case ConnectionEventType.CONNECTION_EVENT_NEW: {
-                  if (!event.connection) {
-                    break;
-                  }
-                  rows.set(event.id, {
-                    connection: event.connection,
-                    uplinkRate: 0,
-                    downlinkRate: 0,
-                    uplinkTotal: event.connection.uplinkTotal,
-                    downlinkTotal: event.connection.downlinkTotal,
-                    closedAt:
-                      event.connection.closedAt > 0n ? Number(event.connection.closedAt) : null,
-                  });
-                  break;
-                }
-                case ConnectionEventType.CONNECTION_EVENT_UPDATE: {
-                  const row = rows.get(event.id);
-                  if (!row) {
-                    break;
-                  }
-                  rows.set(event.id, {
-                    ...row,
-                    uplinkRate: Number(event.uplinkDelta),
-                    downlinkRate: Number(event.downlinkDelta),
-                    uplinkTotal: row.uplinkTotal + event.uplinkDelta,
-                    downlinkTotal: row.downlinkTotal + event.downlinkDelta,
-                  });
-                  break;
-                }
-                case ConnectionEventType.CONNECTION_EVENT_CLOSED: {
-                  const row = rows.get(event.id);
-                  const closedAt = event.closedAt > 0n ? Number(event.closedAt) : Date.now();
-                  if (event.connection) {
-                    rows.set(event.id, {
-                      connection: event.connection,
-                      uplinkRate: 0,
-                      downlinkRate: 0,
-                      uplinkTotal: event.connection.uplinkTotal,
-                      downlinkTotal: event.connection.downlinkTotal,
-                      closedAt,
-                    });
-                  } else if (row) {
-                    rows.set(event.id, {
-                      ...row,
-                      uplinkRate: 0,
-                      downlinkRate: 0,
-                      closedAt,
-                    });
-                  }
-                  break;
-                }
+        const table = new ConnectionEventStore();
+        let consecutiveResyncs = 0;
+        while (!signal.aborted) {
+          const subscription = table.beginSubscription();
+          const streamController = new AbortController();
+          const abortStream = () => streamController.abort();
+          signal.addEventListener("abort", abortStream, { once: true });
+          let resync = false;
+          try {
+            for await (const message of this.client.subscribeConnections(
+              { interval: SUBSCRIPTION_INTERVAL },
+              { signal: streamController.signal },
+            )) {
+              if (signal.aborted) {
+                return;
               }
+              const verdict = table.ingest(message, subscription);
+              if (verdict === "resync") {
+                // Do not apply the incomplete batch: drop this subscription and open a new one,
+                // whose first message is the kernel's fresh snapshot.
+                resync = true;
+                break;
+              }
+              if (verdict === "accepted") {
+                consecutiveResyncs = 0;
+                update(() => table.snapshot());
+              }
+              // "stale" (a duplicate) and "assembling" (a partial snapshot group) change nothing.
             }
-            pruneClosedRows(rows);
-            return { rows, loaded: true };
-          });
+          } catch (error) {
+            if (signal.aborted) {
+              return;
+            }
+            // A transport failure keeps StreamStore's error/backoff policy; swallowing it here
+            // would pretend the list is healthy while no stream exists.
+            throw error;
+          } finally {
+            signal.removeEventListener("abort", abortStream);
+            streamController.abort();
+          }
+          if (signal.aborted) {
+            return;
+          }
+          if (resync) {
+            consecutiveResyncs += 1;
+            if (consecutiveResyncs > CONNECTION_RESYNC_ATTEMPTS) {
+              throw new Error(
+                "connection events could not be resynchronised after repeated incomplete batches",
+              );
+            }
+            await delayAbortable(20 * consecutiveResyncs, signal);
+          } else {
+            // A normal EOF happens when the kernel replaces the Box (the subscription's traffic
+            // manager ends). Subscribe again promptly; the first batch is a baseline and applies
+            // atomically, so the previous rows are replaced rather than merged with a new Box.
+            table.invalidate();
+            update(() => table.snapshot());
+            await delayAbortable(50, signal);
+          }
         }
       },
       true,
@@ -639,25 +642,20 @@ function appendHistory(history: number[], value: number): number[] {
   return next;
 }
 
-function pruneClosedRows(rows: Map<string, ConnectionRow>) {
-  let closedCount = 0;
-  for (const row of rows.values()) {
-    if (row.closedAt !== null) {
-      closedCount += 1;
-    }
-  }
-  if (closedCount <= CLOSED_CONNECTIONS_MAX) {
-    return;
-  }
-  const closedRows: { id: string; closedAt: number }[] = [];
-  for (const [id, row] of rows) {
-    if (row.closedAt !== null) {
-      closedRows.push({ id, closedAt: row.closedAt });
-    }
-  }
-  closedRows.sort((left, right) => left.closedAt - right.closedAt);
-  for (let i = 0; i < closedRows.length - CLOSED_CONNECTIONS_MAX; i++) {
-    rows.delete(closedRows[i].id);
-  }
-}
+const CONNECTION_RESYNC_ATTEMPTS = 4;
 
+function delayAbortable(durationMs: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal.aborted) {
+      resolve();
+      return;
+    }
+    const finish = () => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", finish);
+      resolve();
+    };
+    const timer = setTimeout(finish, durationMs);
+    signal.addEventListener("abort", finish, { once: true });
+  });
+}

@@ -203,11 +203,39 @@ message ConnectionEvent {
   int64 uplinkDelta = 4;
   int64 downlinkDelta = 5;
   int64 closedAt = 6;
+  // The producer's monotonic emission order. A gap tells the consumer that the stream lost
+  // events (a slow subscriber is dropped, never blocked), so it can resynchronise from a
+  // snapshot instead of applying a delta to a model that is missing events.
+  uint64 sequence = 7;
 }
 
 message ConnectionEvents {
   repeated ConnectionEvent events = 1;
   bool reset = 2;
+  // instanceId identifies the Box instance that produced this batch.
+  //
+  // A reload replaces the running instance while a subscription can still be open; without this
+  // field a client cannot tell "the table was cleared" from "a different instance is answering",
+  // and applying a batch from the superseded instance rolls the table back.
+  string instanceId = 3;
+  // sequence is per-subscription and strictly increasing; a gap is a lost batch.
+  uint64 sequence = 4;
+  // dropped is the number of events lost since the subscription started (gap accounting across
+  // every delivered batch), so a client can tell "no events" from "events were lost".
+  uint64 dropped = 5;
+  // snapshotPart and snapshotParts describe a snapshot split across several messages because one
+  // Reset can exceed the default gRPC receive limit: 1,000 closed records with ~5 KiB rule
+  // descriptions is ~5.4 MiB, above the 4 MiB default. The contract:
+  //
+  //   - 0/0: a single-message snapshot or an ordinary increment (also what older daemons send);
+  //   - part 1..parts: part 1 carries reset=true and starts the group; the last part completes it.
+  //
+  // A consumer must apply the snapshot only after the last part; an interrupted group is not a
+  // baseline and must not be treated as successful recovery. The fields are additive: an older
+  // reader sees part 1 as a Reset and the rest as increments, which converges to the same rows but
+  // without atomic completion, so a mixed-version pair cannot claim the interrupted-group guarantee.
+  uint32 snapshotPart = 6;
+  uint32 snapshotParts = 7;
 }
 
 message Connection {

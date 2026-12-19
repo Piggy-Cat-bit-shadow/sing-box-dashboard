@@ -19,6 +19,10 @@ export function GroupsView() {
   const api = useApi();
   const { t } = useI18n();
   const groups = useStream(api.groups);
+  // Every fresh service-status subscription and every transition out of STARTED (a reload passes
+  // through STARTING) is a new selection scope: selector revisions and pending answers of the
+  // previous Box must not leak into it.
+  const serviceStatus = useStream(api.serviceStatus);
 
   return (
     <div className="page">
@@ -31,16 +35,17 @@ export function GroupsView() {
         emptyMessage={t("Empty groups")}
       />
       {groups.data.groups.map((group) => (
-        <GroupCard key={group.tag} group={group} />
+        <GroupCard key={group.tag} group={group} selectionScope={serviceStatus.data.instanceEpoch} />
       ))}
     </div>
   );
 }
 
-function GroupCard(props: { group: Group }) {
+export function GroupCard(props: { group: Group; selectionScope?: number }) {
   const api = useApi();
   const { t } = useI18n();
   const group = props.group;
+  const scope = String(props.selectionScope ?? 0);
   const [testing, setTesting] = useState(false);
   const [expanded, setExpandOverride] = usePendingValue(group.isExpand);
   // The latest selection attempt for this group. A tag cannot tell two attempts apart, so the
@@ -48,6 +53,12 @@ function GroupCard(props: { group: Group }) {
   const selectionLedger = useRef(new SelectionLedger());
   const [pendingSelection, setPendingSelection] = useState<string | null>(null);
   const selected = pendingSelection ?? group.selected;
+
+  useEffect(() => {
+    if (selectionLedger.current.adoptScope(scope)) {
+      setPendingSelection(null);
+    }
+  }, [scope]);
 
   useEffect(() => {
     // The stream caught up with the member the user picked: the optimistic overlay can go.
@@ -96,7 +107,10 @@ function GroupCard(props: { group: Group }) {
     if (!group.selectable || item.tag === selected) {
       return;
     }
-    const snapshot = selectionLedger.current.begin(group.tag, item.tag);
+    if (selectionLedger.current.adoptScope(scope)) {
+      setPendingSelection(null);
+    }
+    const snapshot = selectionLedger.current.begin(group.tag, item.tag, scope);
     setPendingSelection(item.tag);
     api
       .selectOutboundWithRequest(group.tag, item.tag, snapshot.requestId, snapshot.expectedRevision)
@@ -110,15 +124,26 @@ function GroupCard(props: { group: Group }) {
         if (settlement.kind === "applied") {
           // Follow the member the group HOLDS, not the one that was requested.
           setPendingSelection(settlement.outboundTag);
-        } else if (settlement.kind === "unconfirmed" || settlement.kind === "failed") {
+        } else if (
+          settlement.kind === "unconfirmed" ||
+          settlement.kind === "failed" ||
+          settlement.kind === "ignored-older-revision"
+        ) {
+          // The ledger dropped the pending entry without applying the answer (revision epoch
+          // restarted); the groups stream is the truth, so the overlay must release it.
           setPendingSelection(null);
         }
-        // ignored-older-* : a newer attempt owns this group, so leave its pending value alone.
+        // ignored-older-request: a newer attempt (or a newer service instance) owns this group,
+        // so leave its pending value alone.
       })
       .catch((error: unknown) => {
-        selectionLedger.current.fail(snapshot, String(error));
-        setPendingSelection(null);
-        showError(error);
+        const settlement = selectionLedger.current.fail(snapshot, String(error));
+        // A replaced attempt, or an attempt from a retired service instance, has no authority
+        // over the overlay or the error banner. Only a failure that still owns the row settles it.
+        if (settlement.kind === "failed") {
+          setPendingSelection(null);
+          showError(error);
+        }
       });
   };
 
@@ -215,6 +240,7 @@ function GroupItemCard(props: { item: GroupItem; selected: boolean; onSelect: ()
         type="button"
         className={cx(styles.groupItem, props.selected && styles.selected)}
         title={item.tag}
+        aria-pressed={props.selected}
         onClick={props.onSelect}
         {...menu.triggerProps}
       >
