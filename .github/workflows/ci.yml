@@ -14,10 +14,12 @@ jobs:
           submodules: true
       # Same layout the Deploy workflow reproduces: `@shared` is `../src/shared`, the desktop
       # shell where the `Subscription-Userinfo` parser lives. Without it `tsc -b` and the
-      # vitest run both fail to resolve the module.
+      # vitest run both fail to resolve the module. Pinned to the shell commit whose dashboard
+      # submodule is 3b6d4eea, so the shared tree is the one the embedded build compiles against
+      # (the only Dashboard consumer is the subscription test import; see deploy.yml).
       - name: Materialise the desktop shell sources the `@shared` alias names
         env:
-          SHELL_SHA: eb2dbf8ba7de0bb4f37e524dada0f30c38417282
+          SHELL_SHA: 55e2f960a625945a1c5a18793e1347059665547e
         run: |
           git clone --quiet --filter=blob:none --no-checkout \
             https://github.com/Piggy-Cat-bit-shadow/sing-box-for-desktop.git \
